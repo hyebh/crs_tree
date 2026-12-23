@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-三维散点圣诞树（单文件版）
-==========================
+三维散点圣诞树（单文件版，带动态粒子效果）
+==========================================
 
 只依赖两个基础库：numpy 和 matplotlib。运行方式：
 
@@ -16,12 +16,19 @@
     - 滚动滚轮：缩放
     - 按住鼠标右键拖动：平移
 
+动态粒子效果包括：
+    - 雪花从上向下飘落，到底部后回到顶部循环
+    - 金色光点围绕树缓慢上升
+    - 装饰球和树顶星一闪一闪
+    - 螺旋灯带有轻微呼吸效果
+
 作者注释中说明了每个部件的画法，方便你按自己喜好调整颜色、数量和尺寸。
 """
 
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
+import itertools
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +38,9 @@ from matplotlib.animation import FuncAnimation
 # 是否自动旋转。默认 False：你可以自己拖动旋转；
 # 改成 True 后程序会像 MATLAB 版本一样缓慢自动旋转。
 AUTO_ROTATE = False
+
+# 是否开启动态粒子效果。默认 True；如果只想看静态树，改成 False。
+PARTICLE_EFFECTS = True
 
 # 固定随机种子，让每次运行生成的树外形一致；改成 None 则每次随机。
 RANDOM_SEED = 20251225
@@ -221,6 +231,21 @@ def ground_points(rng, n_points=420):
     return x, y, z
 
 
+def floating_spark_points(rng, n_points=130):
+    """生成围绕树缓慢上升的金色光点。
+
+    每个光点返回初始坐标、上升速度、大小和相位，
+    动画循环里会让它们像萤火虫一样盘旋上升。
+    """
+    x = rng.uniform(-1.9, 1.9, n_points)
+    y = rng.uniform(-1.9, 1.9, n_points)
+    z = rng.uniform(-0.6, TREE_HEIGHT + 0.2, n_points)
+    speeds = rng.uniform(0.006, 0.024, n_points)
+    sizes = rng.uniform(3, 10, n_points)
+    phases = rng.uniform(0.0, 2.0 * np.pi, n_points)
+    return x, y, z, speeds, sizes, phases
+
+
 def main():
     rng = np.random.default_rng(RANDOM_SEED)
 
@@ -237,7 +262,7 @@ def main():
     tree_z = np.concatenate([sz, fz])
 
     # 用高度 z 给树冠上色：底部深绿，顶部亮绿
-    ax.scatter(
+    tree_scatter = ax.scatter(
         tree_x, tree_y, tree_z,
         c=tree_z, cmap="Greens", vmin=0.0, vmax=TREE_HEIGHT,
         s=5, alpha=0.92, depthshade=True,
@@ -245,27 +270,38 @@ def main():
 
     # ---- 树干 ----------------------------------------------------------------
     tx, ty, tz = trunk_points(rng)
-    ax.scatter(tx, ty, tz, c=TRUNK_COLOR, s=10, alpha=1.0, depthshade=True)
+    trunk_scatter = ax.scatter(tx, ty, tz, c=TRUNK_COLOR, s=10, alpha=1.0, depthshade=True)
 
     # ---- 装饰球 ----------------------------------------------------------------
     ox, oy, oz, ocolors, osizes = ornament_points(rng)
-    ax.scatter(ox, oy, oz, c=ocolors, s=osizes, alpha=1.0, depthshade=True)
+    ornament_sizes = np.asarray(osizes, dtype=float)
+    ornament_phases = rng.uniform(0.0, 2.0 * np.pi, len(ornament_sizes))
+    ornament_scatter = ax.scatter(ox, oy, oz, c=ocolors, s=ornament_sizes, alpha=1.0, depthshade=True)
 
     # ---- 螺旋灯带 ----------------------------------------------------------------
     gx, gy, gz = garland_points()
-    ax.scatter(gx, gy, gz, c=GARLAND_COLOR, s=5, alpha=0.95, depthshade=True)
+    garland_sizes = np.full(len(gx), 5.0)
+    garland_scatter = ax.scatter(gx, gy, gz, c=GARLAND_COLOR, s=garland_sizes, alpha=0.95, depthshade=True)
 
     # ---- 树顶星 ----------------------------------------------------------------
     stx, sty, stz = star_points(rng)
-    ax.scatter(stx, sty, stz, c=STAR_COLOR, s=12, alpha=1.0, depthshade=True)
+    star_sizes = rng.uniform(8.0, 16.0, len(stx))
+    star_scatter = ax.scatter(stx, sty, stz, c=STAR_COLOR, s=star_sizes, alpha=1.0, depthshade=True)
 
     # ---- 雪花 ------------------------------------------------------------------
-    snx, sny, snz, snsizes = snow_points(rng)
-    ax.scatter(snx, sny, snz, c=SNOW_COLOR, s=snsizes, alpha=0.7, depthshade=False)
+    snow_x, snow_y, snow_z, snow_sizes = snow_points(rng)
+    snow_speeds = rng.uniform(0.006, 0.028, len(snow_x))
+    snow_phases = rng.uniform(0.0, 2.0 * np.pi, len(snow_x))
+    snow_drift = rng.uniform(0.003, 0.009, len(snow_x))
+    snow_scatter = ax.scatter(snow_x, snow_y, snow_z, c=SNOW_COLOR, s=snow_sizes, alpha=0.7, depthshade=False)
 
     # ---- 地面 ------------------------------------------------------------------
     grx, gry, grz = ground_points(rng)
-    ax.scatter(grx, gry, grz, c=SNOW_COLOR, s=4, alpha=0.55, depthshade=False)
+    ground_scatter = ax.scatter(grx, gry, grz, c=SNOW_COLOR, s=4, alpha=0.55, depthshade=False)
+
+    # ---- 上升的金色光点 ----------------------------------------------------------
+    spark_x, spark_y, spark_z, spark_speeds, spark_sizes, spark_phases = floating_spark_points(rng)
+    spark_scatter = ax.scatter(spark_x, spark_y, spark_z, c="#fff2a8", s=spark_sizes, alpha=0.85, depthshade=False)
 
     # ---- 窗口外观 ----------------------------------------------------------------
     ax.set_xlim(-2.35, 2.35)
@@ -298,13 +334,69 @@ def main():
         color="#9fb8ff", fontsize=12,
     )
 
-    # 可选自动旋转：注意保持动画对象引用，否则会被垃圾回收导致不转
-    if AUTO_ROTATE:
+    # ---- 动画循环 ----------------------------------------------------------------
+    # 粒子效果和自动旋转共用同一个计时器。动画对象必须被持有，
+    # 否则会被 Python 垃圾回收，窗口打开后粒子就不会动了。
+    if PARTICLE_EFFECTS or AUTO_ROTATE:
         def update(frame):
-            ax.view_init(elev=22, azim=-62 + frame * 360.0 / 720.0)
+            # 这几个数组会在循环里被重新赋值，需要声明为外层变量
+            nonlocal snow_x, snow_y, snow_z, spark_x, spark_y, spark_z
 
-        anim = FuncAnimation(fig, update, frames=range(720), interval=40, blit=False)
-        # 用全局变量持有动画引用
+            if PARTICLE_EFFECTS:
+                # 1) 雪花下落：z 减小，x/y 轻微左右摇摆
+                snow_z -= snow_speeds
+                snow_x += snow_drift * np.sin(frame * 0.05 + snow_phases)
+                snow_y += snow_drift * np.cos(frame * 0.05 + snow_phases)
+
+                # 落到地面以下的雪花，从树顶上方重新出现
+                fallen = snow_z < -0.75
+                n_fall = int(fallen.sum())
+                if n_fall:
+                    snow_x[fallen] = rng.uniform(-2.4, 2.4, n_fall)
+                    snow_y[fallen] = rng.uniform(-2.4, 2.4, n_fall)
+                    snow_z[fallen] = rng.uniform(TREE_HEIGHT, TREE_HEIGHT + 0.8, n_fall)
+
+                snow_scatter.set_offsets(np.column_stack((snow_x, snow_y)))
+                snow_scatter.set_3d_properties(snow_z, "z")
+                snow_scatter.set_alpha(0.55 + 0.20 * np.sin(frame * 0.06))
+
+                # 2) 装饰球闪烁：每个球亮度、大小按自己的相位变化
+                twinkle = 0.55 + 0.45 * np.sin(frame * 0.09 + ornament_phases)
+                ornament_scatter.set_sizes(ornament_sizes * (0.7 + 0.6 * twinkle))
+                ornament_scatter.set_alpha(0.75 + 0.25 * np.sin(frame * 0.09))
+
+                # 3) 螺旋灯带呼吸
+                garland_scatter.set_alpha(0.75 + 0.25 * np.sin(frame * 0.05))
+
+                # 4) 树顶星脉冲
+                pulse = 0.82 + 0.35 * np.sin(frame * 0.10)
+                star_scatter.set_sizes(star_sizes * pulse)
+                star_scatter.set_alpha(float(np.clip(pulse, 0.35, 1.0)))
+
+                # 5) 金色光点盘旋上升，到顶部后回到地面
+                spark_z += spark_speeds
+                spark_x += 0.012 * np.sin(frame * 0.04 + spark_phases)
+                spark_y += 0.012 * np.cos(frame * 0.04 + spark_phases)
+
+                wrapped = spark_z > TREE_HEIGHT + 0.5
+                n_wrap = int(wrapped.sum())
+                if n_wrap:
+                    spark_x[wrapped] = rng.uniform(-1.9, 1.9, n_wrap)
+                    spark_y[wrapped] = rng.uniform(-1.9, 1.9, n_wrap)
+                    spark_z[wrapped] = -0.6
+
+                spark_scatter.set_offsets(np.column_stack((spark_x, spark_y)))
+                spark_scatter.set_3d_properties(spark_z, "z")
+                spark_scatter.set_alpha(0.55 + 0.30 * np.sin(frame * 0.07))
+
+            if AUTO_ROTATE:
+                ax.view_init(elev=22, azim=-62 + frame * 360.0 / 720.0)
+
+            # blit=False 时返回值不是必须的，但保留便于以后调优
+            return snow_scatter, spark_scatter, ornament_scatter, garland_scatter, star_scatter
+
+        # itertools.count() 让动画一直运行，直到关闭窗口
+        anim = FuncAnimation(fig, update, frames=itertools.count(), interval=40, blit=False)
         globals()["_christmas_tree_anim"] = anim
 
     plt.show()
