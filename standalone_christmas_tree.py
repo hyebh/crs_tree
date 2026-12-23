@@ -52,6 +52,23 @@ except ImportError as exc:
     ) from exc
 
 
+class SafeFuncAnimation(FuncAnimation):
+    """在 canvas 尚不支持 blit（restore_region）时自动降级为非 blit 的动画。
+
+    TkAgg 全屏切换瞬间 canvas 可能短暂退化为裸 FigureCanvasBase，
+    此时 blit=True 会在首帧触发 AttributeError；本子类在每帧前检查
+    canvas 是否具备 restore_region，不具备则临时按非 blit 方式绘制。
+    """
+
+    def _pre_draw(self, framedata, blit):
+        canvas = getattr(self._fig, "canvas", None)
+        if blit and (
+            canvas is None or not hasattr(canvas, "restore_region")
+        ):
+            blit = False
+        return super()._pre_draw(framedata, blit)
+
+
 BACKGROUND = "#000000"
 INITIAL_ELEV = 9.0
 INITIAL_AZIM = -72.0
@@ -227,7 +244,7 @@ def make_particle_text(rng, text, count):
     # 文字放在底部空白区，保持屏幕正向，不随三维相机旋转。
     scale = 7.2 / bounds.width
     x = (points[:, 0] - (bounds.x0 + bounds.x1) * 0.5) * scale
-    y = -6.45 + (points[:, 1] - bounds.y0) * scale
+    y = -6.15 + (points[:, 1] - bounds.y0) * scale
     return x, y
 
 
@@ -565,7 +582,7 @@ class TreeAnimator:
 
         # 文字也是粒子层，初始隐藏，灯带充满后与爱心一起出现。
         text_x, text_y = make_particle_text(
-            rng, "Merry Christmas czy", int(TEXT_COUNT * QUALITY)
+            rng, "Merry Christmas Mum", int(TEXT_COUNT * QUALITY)
         )
         self.text_line = Line2D(
             text_x, text_y, linestyle="None", marker=".", markersize=1.25,
@@ -931,7 +948,20 @@ def set_fullscreen(fig):
 
 def add_exit_button(fig):
     """在右下角添加常驻退出按钮；按钮不随动画局部重绘消失。"""
-    button_ax = fig.add_axes([0.90, 0.018, 0.08, 0.036])
+    # 用固定的像素尺寸，避免全屏下归一化坐标随窗口比例漂移。
+    fig.canvas.draw()
+    try:
+        width_px, height_px = fig.canvas.get_width_height()
+    except Exception:
+        width_px, height_px = 800, 1000
+    button_w = 88.0
+    button_h = 36.0
+    margin = 28.0
+    left = (width_px - button_w - margin) / width_px
+    bottom = margin / height_px
+    w = button_w / width_px
+    h = button_h / height_px
+    button_ax = fig.add_axes([left, bottom, w, h])
     button_ax.set_zorder(1000)
     button = Button(
         button_ax, "退出",
@@ -959,12 +989,13 @@ def main():
             fig, scene, args.seed, speed=args.speed,
             auto_rotate=not args.no_rotate,
         )
-        animation = FuncAnimation(
+        animation = SafeFuncAnimation(
             fig, animator.update, interval=1000.0 / args.fps,
             blit=True, cache_frame_data=False, repeat=True,
         )
         fig._christmas_animation = animation
         add_exit_button(fig)
+        fig.canvas.draw()
         print(
             f"动画展示模式：树冠 {show_points} 个主体粒子，画质倍率 {args.quality:.1f}，"
             f"目标 {args.fps} FPS。\n"
@@ -996,8 +1027,14 @@ def main():
     animator = TreeAnimator(
         fig, scene, args.seed, speed=args.speed, auto_rotate=not args.no_rotate
     )
+    add_exit_button(fig)
+
+    # 关键：先完成一次完整绘制，让 canvas 建立 blit 所需的背景缓冲与
+    # restore_region 方法，避免动画第一帧在全屏/首次绘制前触发 AttributeError。
+    fig.canvas.draw()
+
     # 所有粒子位置都在变化时使用 blit，只重绘点层而不重复绘制坐标轴。
-    animation = FuncAnimation(
+    animation = SafeFuncAnimation(
         fig,
         animator.update,
         interval=1000.0 / args.fps,
@@ -1006,9 +1043,13 @@ def main():
         repeat=True,
     )
     fig._christmas_animation = animation
-    add_exit_button(fig)
 
+    # 先非阻塞显示让窗口真正创建，再设置全屏，确保全屏在窗口出现后生效，
+    # 避免打包后窗口尺寸或工具栏差异导致的错位。
+    plt.show(block=False)
+    plt.pause(0.05)
     fullscreen_enabled = set_fullscreen(fig)
+    plt.pause(0.05)
     print(
         f"交互模式：{interactive_points} 个主体粒子，目标 {args.fps} FPS，"
         f"全屏={'开启' if fullscreen_enabled else '由当前后端决定'}。\n"
