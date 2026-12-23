@@ -48,6 +48,22 @@ INITIAL_ZOOM = 1.00
 LOOK_AT = np.array([0.0, 0.0, 5.15])
 CAMERA_DISTANCE = 25.0
 
+# ---------------------------------------------------------------------------
+# 各粒子系统的数量参数，集中在此处调整。
+#   QUALITY = 1.0  表示交互模式（默认，追求流畅）；
+#   QUALITY > 1.0  表示动画展示模式（更高画面质量，粒子更密，帧率可略低）。
+# ---------------------------------------------------------------------------
+QUALITY = 1.0  # 由 --quality 参数覆盖；1.0=交互，2.0=高画质
+
+FLOAT_COUNT = 400            # 漂浮辉点数量
+FLOW_STREAMS = 20            # 溢彩流光束数
+FLOW_TRAIL = 30              # 每束拖尾粒子数
+BELT_TRACKS = 3              # 灯带螺旋条数
+BELT_POINTS = 400            # 每条螺旋的粒子数
+HEART_COUNT = 320            # 爱心粒子数
+TEXT_COUNT = 2000            # 文字粒子数
+INTERACTIVE_TREE_CAP = 50000  # 交互模式树冠粒子数上限
+
 PALETTE = np.array(
     [
         [1.00, 0.88, 0.95],  # 淡粉白
@@ -406,7 +422,7 @@ class TreeAnimator:
         self.shimmer_rate = rng.uniform(1.4, 3.8, shimmer_count)
 
         # 2. 环绕树冠缓慢上升的漂浮辉点。
-        count = 240
+        count = int(FLOAT_COUNT * QUALITY)
         self.float_base_z = rng.uniform(0.0, 10.8, count)
         self.float_radius = rng.uniform(0.55, 1.12, count)
         self.float_angle = rng.uniform(0.0, 2.0 * np.pi, count)
@@ -427,8 +443,8 @@ class TreeAnimator:
         )
 
         # 3. 沿树冠表面向下流动的粉色光带，每束由头亮尾淡的粒子拖尾组成。
-        stream_count = 12
-        trail_count = 30
+        stream_count = int(FLOW_STREAMS * QUALITY)
+        trail_count = int(FLOW_TRAIL * QUALITY)
         flow_count = stream_count * trail_count
         self.flow_stream = np.repeat(np.arange(stream_count), trail_count)
         self.flow_trail = np.tile(np.linspace(0.0, 1.0, trail_count), stream_count)
@@ -456,12 +472,14 @@ class TreeAnimator:
             c=flow_colors, alpha=0.82, edgecolors="none", animated=True,
         )
 
-        # 4. 两条相邻螺旋组成绕树灯带；灯带与爱心共用两个图层保证速度。
-        tracks = 2
-        points_per_track = 200
+        # 4. 相邻螺旋组成绕树灯带；灯带与爱心共用两个图层保证速度。
+        tracks = int(BELT_TRACKS * QUALITY)
+        points_per_track = int(BELT_POINTS * QUALITY)
         self.belt_count = tracks * points_per_track
-        self.heart_count = 320
-        track_offsets = np.repeat(np.array([-1.0, 1.0]), points_per_track)
+        self.heart_count = int(HEART_COUNT * QUALITY)
+        # 每条螺旋的径向/方位角偏移，与 belt_u 使用相同排列以正确广播。
+        track_ids = np.arange(tracks)
+        track_offsets = np.tile(track_ids - (tracks - 1) / 2.0, points_per_track)
         self.belt_u = np.tile(
             np.linspace(0.0, 1.0, points_per_track), tracks
         )
@@ -524,7 +542,7 @@ class TreeAnimator:
 
         # 文字也是粒子层，初始隐藏，灯带充满后与爱心一起出现。
         text_x, text_y = make_particle_text(
-            rng, "Merry Christmas xxx", 1800
+            rng, "Merry Christmas czy", int(TEXT_COUNT * QUALITY)
         )
         self.text_line = Line2D(
             text_x, text_y, linestyle="None", marker=".", markersize=1.25,
@@ -839,6 +857,14 @@ def parse_args():
         "--no-show", action="store_true",
         help="不打开窗口，通常与 --save 一起使用",
     )
+    parser.add_argument(
+        "--quality", type=float, default=1.0,
+        help="粒子质量倍率（动画展示模式）：1.0 为交互默认，2.0 为高画质展示",
+    )
+    parser.add_argument(
+        "--animate", action="store_true",
+        help="动画展示模式：打开窗口自动播放，接受更高画质（可配合 --quality 2）",
+    )
     args = parser.parse_args()
     if args.points < 1000:
         parser.error("--points 建议至少为 1000")
@@ -846,6 +872,8 @@ def parse_args():
         parser.error("--fps 应在 1 到 120 之间")
     if not 0.0 <= args.speed <= 60.0:
         parser.error("--speed 应在 0 到 60 之间")
+    if not 0.5 <= args.quality <= 6.0:
+        parser.error("--quality 应在 0.5 到 6 之间")
     return args
 
 
@@ -896,7 +924,32 @@ def add_exit_button(fig):
 
 
 def main():
+    global QUALITY
     args = parse_args()
+    QUALITY = args.quality
+
+    # 动画展示模式：自动播放，用更高画质粒子，不进入全屏交互（便于连续观看）。
+    if args.animate:
+        show_points = min(int(args.points * args.quality), 60000)
+        fig, scene = build_figure(show_points, args.seed, interactive=True)
+        animator = TreeAnimator(
+            fig, scene, args.seed, speed=args.speed,
+            auto_rotate=not args.no_rotate,
+        )
+        animation = FuncAnimation(
+            fig, animator.update, interval=1000.0 / args.fps,
+            blit=True, cache_frame_data=False, repeat=True,
+        )
+        fig._christmas_animation = animation
+        add_exit_button(fig)
+        print(
+            f"动画展示模式：树冠 {show_points} 个主体粒子，画质倍率 {args.quality:.1f}，"
+            f"目标 {args.fps} FPS。\n"
+            "点击右下角【退出】或按 Esc 退出。"
+        )
+        plt.show()
+        plt.close(fig)
+        return
 
     # 导出始终使用完整粒子数，不受交互模式的性能优化影响。
     if args.save:
@@ -915,7 +968,7 @@ def main():
         return
 
     # 交互模式限制主体粒子数，把性能预算留给相机和动态辉点。
-    interactive_points = min(args.points, 10000)
+    interactive_points = min(args.points, INTERACTIVE_TREE_CAP)
     fig, scene = build_figure(interactive_points, args.seed, interactive=True)
     animator = TreeAnimator(
         fig, scene, args.seed, speed=args.speed, auto_rotate=not args.no_rotate
