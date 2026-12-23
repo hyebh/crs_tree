@@ -716,26 +716,21 @@ class TreeAnimator:
         self.flow_core.set_sizes(flow_core_sizes)
         self.flow_glow.set_sizes((3.0 + flow_core_sizes * 5.5) * end_fade)
 
-        # 12 秒循环：7 秒从底到顶充亮灯带，充满后才出现爱心和文字。
-        phase = elapsed % 12.0
-        if phase < 7.0:
-            charge = phase / 7.0
+        # 一次性时序：4 秒充能，0.8 秒出现爱心和文字；此后永久保留。
+        phase = elapsed
+        if phase < 4.0:
+            charge = phase / 4.0
             reveal = 0.0
-            belt_master = min(1.0, phase / 0.40)
-        elif phase < 7.8:
-            transition = (phase - 7.0) / 0.8
+            belt_master = min(1.0, phase / 0.30)
+        elif phase < 4.8:
+            transition = (phase - 4.0) / 0.8
             reveal = transition * transition * (3.0 - 2.0 * transition)
             charge = 1.0
             belt_master = 1.0
-        elif phase < 11.0:
+        else:
             charge = 1.0
             reveal = 1.0
             belt_master = 1.0
-        else:
-            fade = phase - 11.0
-            reveal = 1.0 - fade * fade * (3.0 - 2.0 * fade)
-            charge = 1.0
-            belt_master = reveal
 
         # 已充亮区域保留在灯带上，充亮前沿有更亮的光头。
         lit = np.clip((charge - self.belt_u) * 45.0, 0.0, 1.0)
@@ -759,7 +754,7 @@ class TreeAnimator:
             self.current_elev, self.current_azim, self.current_zoom,
         )
         heartbeat = 1.0 + 0.065 * np.sin(
-            max(0.0, phase - 7.0) * 2.0 * np.pi * 1.25
+            max(0.0, phase - 4.0) * 2.0 * np.pi * 1.25
         ) * reveal
         heart_scale = (
             0.56 * self.current_zoom * max(reveal, 0.0001) * heartbeat
@@ -849,6 +844,35 @@ def parse_args():
     return args
 
 
+def set_fullscreen(fig):
+    """按当前 matplotlib 后端启用真正的全屏窗口，兼容常见 GUI 后端。"""
+    manager = getattr(fig.canvas, "manager", None)
+    window = getattr(manager, "window", None)
+    if window is None:
+        return False
+
+    # Tkinter（Windows 默认 matplotlib 后端常用）。
+    try:
+        window.attributes("-fullscreen", True)
+        return True
+    except Exception:
+        pass
+
+    # PyQt / PySide。
+    try:
+        window.showFullScreen()
+        return True
+    except Exception:
+        pass
+
+    # wxPython 或部分自定义后端。
+    try:
+        window.ShowFullScreen(True)
+        return True
+    except Exception:
+        return False
+
+
 def main():
     args = parse_args()
 
@@ -885,9 +909,11 @@ def main():
     )
     fig._christmas_animation = animation
 
+    fullscreen_enabled = set_fullscreen(fig)
     print(
-        f"交互模式：{interactive_points} 个主体粒子，目标 {args.fps} FPS。\n"
-        "左键旋转，滚轮/右键缩放，空格暂停自旋转，R 复位，+/- 调速。"
+        f"交互模式：{interactive_points} 个主体粒子，目标 {args.fps} FPS，"
+        f"全屏={'开启' if fullscreen_enabled else '由当前后端决定'}。\n"
+        "左键旋转，滚轮/右键缩放，空格暂停自旋转，R 复位，+/- 调速；Alt+F4 退出全屏。"
     )
     plt.show()
     plt.close(fig)
