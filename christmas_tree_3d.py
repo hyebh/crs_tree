@@ -37,7 +37,7 @@ import itertools
 
 # 是否自动旋转。默认 False：你可以自己拖动旋转；
 # 改成 True 后程序会像 MATLAB 版本一样缓慢自动旋转。
-AUTO_ROTATE = False
+AUTO_ROTATE = True
 
 # 是否开启动态粒子效果。默认 True；如果只想看静态树，改成 False。
 PARTICLE_EFFECTS = True
