@@ -15,6 +15,7 @@
     空格           开启/暂停自旋转；暂停后保留粒子动画
     R              平滑回到初始视角
     +/-            调整自旋转速度
+    右下退出按钮   关闭程序（也可按 Esc 退出）
 
 依赖：
     python -m pip install numpy matplotlib
@@ -33,6 +34,7 @@ try:
     from matplotlib.font_manager import FontProperties
     from matplotlib.lines import Line2D
     from matplotlib.textpath import TextPath
+    from matplotlib.widgets import Button
 except ImportError as exc:
     raise SystemExit(
         "缺少绘图依赖，请先执行：python -m pip install numpy matplotlib"
@@ -606,6 +608,9 @@ class TreeAnimator:
         self.last_interaction = time.perf_counter()
 
     def on_key(self, event):
+        if event.key in ("escape", "Esc"):
+            plt.close(self.fig)
+            return
         if event.key == " ":
             self.auto_rotate = not self.auto_rotate
             self.last_interaction = 0.0
@@ -873,6 +878,23 @@ def set_fullscreen(fig):
         return False
 
 
+def add_exit_button(fig):
+    """在右下角添加常驻退出按钮；按钮不随动画局部重绘消失。"""
+    button_ax = fig.add_axes([0.90, 0.018, 0.08, 0.036])
+    button_ax.set_zorder(1000)
+    button = Button(
+        button_ax, "退出",
+        color="#2d2028", hovercolor="#6b344c",
+    )
+    button.label.set_color("white")
+    button.label.set_fontfamily("Microsoft YaHei")
+    button.label.set_fontsize(12)
+    button.on_clicked(lambda _event: plt.close(fig))
+    # 防止 FuncAnimation 期间按钮对象被回收。
+    fig._exit_button = button
+    return button
+
+
 def main():
     args = parse_args()
 
@@ -908,12 +930,14 @@ def main():
         repeat=True,
     )
     fig._christmas_animation = animation
+    add_exit_button(fig)
 
     fullscreen_enabled = set_fullscreen(fig)
     print(
         f"交互模式：{interactive_points} 个主体粒子，目标 {args.fps} FPS，"
         f"全屏={'开启' if fullscreen_enabled else '由当前后端决定'}。\n"
-        "左键旋转，滚轮/右键缩放，空格暂停自旋转，R 复位，+/- 调速；Alt+F4 退出全屏。"
+        "左键旋转，滚轮/右键缩放，空格暂停自旋转，R 复位，+/- 调速。\n"
+        "点击右下角【退出】、按 Esc 或 Alt+F4 均可退出。"
     )
     plt.show()
     plt.close(fig)
