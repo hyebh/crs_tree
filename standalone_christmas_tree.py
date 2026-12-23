@@ -1,5 +1,5 @@
 """
-独立的 3D 散点圣诞树：分层树形、向下溢彩流光、漂浮闪光与平滑自旋转。
+独立的 3D 散点圣诞树：粉色流光、上升灯环、粒子爱心与祝福文字。
 
 运行：
     python standalone_christmas_tree.py
@@ -30,7 +30,9 @@ try:
     import matplotlib.pyplot as plt
     import numpy as np
     from matplotlib.animation import FuncAnimation
+    from matplotlib.font_manager import FontProperties
     from matplotlib.lines import Line2D
+    from matplotlib.textpath import TextPath
 except ImportError as exc:
     raise SystemExit(
         "缺少绘图依赖，请先执行：python -m pip install numpy matplotlib"
@@ -54,15 +56,15 @@ PALETTE = np.array(
     dtype=float,
 )
 
-# 向下流光使用低饱和彩色，避免盖住树冠本身的粉白微光。
+# 向下流光统一为粉色，仅以深浅和冷暖变化保留层次感。
 FLOW_PALETTE = np.array(
     [
-        [1.00, 0.45, 0.70],  # 玫瑰粉
-        [0.55, 0.82, 1.00],  # 冰蓝
-        [0.80, 0.62, 1.00],  # 淡紫
-        [1.00, 0.78, 0.40],  # 暖金
-        [0.48, 1.00, 0.82],  # 薄荷青
-        [1.00, 0.60, 0.88],  # 樱粉
+        [1.00, 0.34, 0.58],  # 玫瑰粉
+        [1.00, 0.48, 0.70],  # 亮粉
+        [1.00, 0.60, 0.78],  # 浅粉
+        [1.00, 0.40, 0.66],  # 桃粉
+        [0.95, 0.52, 0.76],  # 紫调粉
+        [1.00, 0.68, 0.82],  # 樱粉
     ],
     dtype=float,
 )
@@ -171,6 +173,35 @@ def project_points(points, elev, azim, zoom):
     return screen_x, screen_y
 
 
+def make_particle_text(rng, text, count):
+    """把文字轮廓内部随机填充为粒子，不依赖外部图片或字体文件。"""
+    path = TextPath(
+        (0.0, 0.0), text, size=1.0,
+        prop=FontProperties(family="DejaVu Sans", weight="bold"),
+    )
+    bounds = path.get_extents()
+    accepted = []
+    accepted_count = 0
+    # 拒绝采样只保留字形内部点；批次处理比逐点判断更快。
+    while accepted_count < count:
+        candidates = np.column_stack(
+            (
+                rng.uniform(bounds.x0, bounds.x1, count),
+                rng.uniform(bounds.y0, bounds.y1, count),
+            )
+        )
+        inside = candidates[path.contains_points(candidates)]
+        accepted.append(inside)
+        accepted_count += len(inside)
+    points = np.concatenate(accepted)[:count]
+
+    # 文字放在底部空白区，保持屏幕正向，不随三维相机旋转。
+    scale = 7.2 / bounds.width
+    x = (points[:, 0] - (bounds.x0 + bounds.x1) * 0.5) * scale
+    y = -6.20 + (points[:, 1] - bounds.y0) * scale
+    return x, y
+
+
 def make_point_layer(
     ax, color, size, alpha, glow_size=None, glow_alpha=0.04, animated=False
 ):
@@ -261,7 +292,7 @@ def build_figure(point_count, seed, interactive=False):
 
     fig = plt.figure(
         figsize=(8.0, 10.0),
-        dpi=95 if interactive else 120,
+        dpi=90 if interactive else 120,
         facecolor=BACKGROUND,
     )
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
@@ -291,6 +322,18 @@ def build_figure(point_count, seed, interactive=False):
             artists.append(glow)
         artists.append(core)
         cursor += count
+
+    # 底部粒子文字是屏幕覆盖层，不参与树的三维旋转和缩放。
+    text_x, text_y = make_particle_text(
+        rng, "Merry Christmas xxx", 1800 if interactive else 3000
+    )
+    text_glow, text_core = make_point_layer(
+        ax, [1.0, 0.50, 0.72], 1.15, 0.92,
+        glow_size=2.6, glow_alpha=0.035, animated=interactive,
+    )
+    text_glow.set_data(text_x, text_y)
+    text_core.set_data(text_x, text_y)
+    artists.extend((text_glow, text_core))
 
     scene = {
         "ax": ax,
@@ -379,7 +422,7 @@ class TreeAnimator:
             c=float_colors, alpha=0.85, edgecolors="none", animated=True,
         )
 
-        # 3. 沿树冠表面向下流动的彩色光带，每束由头亮尾淡的粒子拖尾组成。
+        # 3. 沿树冠表面向下流动的粉色光带，每束由头亮尾淡的粒子拖尾组成。
         stream_count = 12
         trail_count = 30
         flow_count = stream_count * trail_count
@@ -408,9 +451,54 @@ class TreeAnimator:
             np.zeros(flow_count), np.zeros(flow_count), s=np.ones(flow_count),
             c=flow_colors, alpha=0.82, edgecolors="none", animated=True,
         )
+
+        # 4. 上升脉冲灯环与到顶后出现的心形，共用两个图层以降低绘制开销。
+        self.ring_count = 128
+        self.heart_count = 320
+        self.ring_angles = (
+            2.0 * np.pi * np.arange(self.ring_count) / self.ring_count
+            + rng.normal(0.0, 0.012, self.ring_count)
+        )
+        self.ring_sizes = rng.uniform(0.8, 1.5, self.ring_count)
+        self.ring_radial_jitter = rng.normal(0.0, 0.018, self.ring_count)
+
+        heart_t = rng.uniform(0.0, 2.0 * np.pi, self.heart_count)
+        heart_x = 16.0 * np.sin(heart_t) ** 3 / 18.0
+        heart_y = (
+            13.0 * np.cos(heart_t)
+            - 5.0 * np.cos(2.0 * heart_t)
+            - 2.0 * np.cos(3.0 * heart_t)
+            - np.cos(4.0 * heart_t)
+        ) / 18.0
+        # 一部分勾勒边缘，一部分填充内部，形成完整的粒子爱心。
+        heart_fill = np.where(
+            rng.random(self.heart_count) < 0.58,
+            np.sqrt(rng.random(self.heart_count)),
+            1.0,
+        )
+        self.heart_xy = np.column_stack((heart_x, heart_y)) * heart_fill[:, None]
+        self.heart_sizes = rng.uniform(1.0, 2.4, self.heart_count)
+
+        pulse_count = self.ring_count + self.heart_count
+        ring_colors = np.tile(
+            np.array([1.0, 0.46, 0.68]), (self.ring_count, 1)
+        )
+        heart_colors = np.tile(
+            np.array([1.0, 0.32, 0.58]), (self.heart_count, 1)
+        ) * rng.uniform(0.78, 1.0, (self.heart_count, 1))
+        pulse_colors = np.concatenate((ring_colors, heart_colors))
+        self.pulse_glow = self.ax.scatter(
+            np.zeros(pulse_count), np.zeros(pulse_count), s=np.zeros(pulse_count),
+            c=pulse_colors, alpha=0.075, edgecolors="none", animated=True,
+        )
+        self.pulse_core = self.ax.scatter(
+            np.zeros(pulse_count), np.zeros(pulse_count), s=np.zeros(pulse_count),
+            c=pulse_colors, alpha=0.92, edgecolors="none", animated=True,
+        )
         self.dynamic_artists = (
             self.float_glow, self.float_core,
             self.flow_glow, self.flow_core,
+            self.pulse_glow, self.pulse_core,
             self.shimmer,
         )
 
@@ -569,7 +657,80 @@ class TreeAnimator:
             (0.25 + 5.0 * trail_strength) * end_fade * flow_pulse
         )
         self.flow_core.set_sizes(flow_core_sizes)
-        self.flow_glow.set_sizes(3.0 + flow_core_sizes * 5.5)
+        self.flow_glow.set_sizes((3.0 + flow_core_sizes * 5.5) * end_fade)
+
+        # 10 秒仪式循环：6 秒灯环上升，0.8 秒点亮爱心，停留后淡出。
+        phase = elapsed % 10.0
+        if phase < 6.0:
+            ring_progress = phase / 6.0
+            ring_strength = min(1.0, phase / 0.35)
+            heart_strength = 0.0
+        elif phase < 6.8:
+            transition = (phase - 6.0) / 0.8
+            smooth = transition * transition * (3.0 - 2.0 * transition)
+            ring_progress = 1.0
+            ring_strength = 1.0 - smooth
+            heart_strength = smooth
+        elif phase < 9.0:
+            ring_progress = 1.0
+            ring_strength = 0.0
+            heart_strength = 1.0
+        else:
+            fade = (phase - 9.0) * (3.0 - 2.0 * (phase - 9.0))
+            ring_progress = 1.0
+            ring_strength = 0.0
+            heart_strength = 1.0 - fade
+
+        # 灯环贴合树冠半径，从树底向上脉冲式移动。
+        ring_z = 0.65 + 9.75 * ring_progress
+        ring_angle = self.ring_angles + elapsed * 0.30
+        ring_radius = (
+            0.18 + 0.37 * (10.40 - ring_z) + self.ring_radial_jitter
+        )
+        ring_points = np.column_stack(
+            (
+                ring_radius * np.cos(ring_angle),
+                ring_radius * np.sin(ring_angle),
+                ring_z + 0.022 * np.sin(6.0 * ring_angle + elapsed * 4.0),
+            )
+        )
+        ring_x, ring_y = project_points(
+            ring_points, self.current_elev, self.current_azim, self.current_zoom
+        )
+        ring_offsets = np.column_stack((ring_x, ring_y))
+        ring_pulse = 0.5 + 0.5 * np.sin(elapsed * 8.0)
+        ring_core_sizes = (
+            self.ring_sizes * (1.2 + 1.8 * ring_pulse) * ring_strength
+        )
+
+        # 爱心始终面向屏幕，底部与树顶相接，并带轻微心跳缩放。
+        tip_x, tip_y = project_points(
+            np.array([[0.0, 0.0, 10.55]]),
+            self.current_elev, self.current_azim, self.current_zoom,
+        )
+        heartbeat = 1.0 + 0.065 * np.sin(
+            max(0.0, phase - 6.8) * 2.0 * np.pi * 1.25
+        ) * heart_strength
+        heart_scale = (
+            0.56 * self.current_zoom * max(heart_strength, 0.0001) * heartbeat
+        )
+        heart_center = np.array(
+            [tip_x[0], tip_y[0] + 0.50 * self.current_zoom]
+        )
+        heart_offsets = heart_center + self.heart_xy * heart_scale
+        heart_core_sizes = (
+            self.heart_sizes * 2.6 * heart_strength ** 0.65 * heartbeat
+        )
+
+        self.pulse_core.set_offsets(
+            np.concatenate((ring_offsets, heart_offsets))
+        )
+        self.pulse_glow.set_offsets(
+            np.concatenate((ring_offsets, heart_offsets))
+        )
+        pulse_sizes = np.concatenate((ring_core_sizes, heart_core_sizes))
+        self.pulse_core.set_sizes(pulse_sizes)
+        self.pulse_glow.set_sizes(pulse_sizes * 5.5)
 
         shimmer_x, shimmer_y = project_points(
             self.shimmer_points,
@@ -601,7 +762,7 @@ def parse_args():
     )
     parser.add_argument(
         "--points", type=int, default=42000,
-        help="导出图片的树冠粒子数，默认 42000；交互模式自动限制为 18000",
+        help="导出图片的树冠粒子数，默认 42000；交互模式自动限制为 12000",
     )
     parser.add_argument("--seed", type=int, default=2026, help="随机种子，默认 2026")
     parser.add_argument(
@@ -648,7 +809,7 @@ def main():
         return
 
     # 交互模式限制主体粒子数，把性能预算留给相机和动态辉点。
-    interactive_points = min(args.points, 18000)
+    interactive_points = min(args.points, 12000)
     fig, scene = build_figure(interactive_points, args.seed, interactive=True)
     animator = TreeAnimator(
         fig, scene, args.seed, speed=args.speed, auto_rotate=not args.no_rotate
