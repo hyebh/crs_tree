@@ -25,10 +25,21 @@
 """
 
 import argparse
+import os
 import time
 
 try:
+    import matplotlib
+
+    # 统一后端：不依赖 Qt，避免打包后与源码窗口布局/工具栏行为不同。
+    # 若外部显式指定了无界面后端（如测试用的 Agg），则尊重该设置。
+    if os.environ.get("MPLBACKEND", "").lower() not in (
+        "agg", "pdf", "svg", "ps", "cairo",
+    ):
+        matplotlib.use("TkAgg")
     import matplotlib.pyplot as plt
+    # 关闭 matplotlib 默认导航工具栏（Home/前进/保存那一条），它会让全屏画布变形。
+    plt.rcParams["toolbar"] = "none"
     import numpy as np
     from matplotlib.animation import FuncAnimation
     from matplotlib.font_manager import FontProperties
@@ -60,9 +71,9 @@ FLOW_STREAMS = 20            # 溢彩流光束数
 FLOW_TRAIL = 30              # 每束拖尾粒子数
 BELT_TRACKS = 3              # 灯带螺旋条数
 BELT_POINTS = 400            # 每条螺旋的粒子数
-HEART_COUNT = 320            # 爱心粒子数
+HEART_COUNT = 520            # 爱心粒子数
 TEXT_COUNT = 2000            # 文字粒子数
-INTERACTIVE_TREE_CAP = 50000  # 交互模式树冠粒子数上限
+INTERACTIVE_TREE_CAP = 30000  # 交互模式树冠粒子数上限
 
 PALETTE = np.array(
     [
@@ -319,6 +330,18 @@ def build_figure(point_count, seed, interactive=False):
     ax.set_ylim(-7.2, 7.2)
     ax.set_aspect("equal")
     ax.set_axis_off()
+    # 兜底隐藏工具栏：防止打包后 matplotlibrc 不同导致底部多出工具栏挤压画布。
+    for toolbar in (
+        getattr(fig.canvas, "toolbar", None),
+        getattr(fig.canvas.manager, "toolbar", None)
+        if getattr(fig.canvas, "manager", None) is not None
+        else None,
+    ):
+        if toolbar is not None:
+            try:
+                toolbar.setVisible(False)
+            except Exception:
+                pass
 
     all_points = []
     layers = []
