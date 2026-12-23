@@ -42,7 +42,7 @@ except ImportError as exc:
 BACKGROUND = "#000000"
 INITIAL_ELEV = 9.0
 INITIAL_AZIM = -72.0
-INITIAL_ZOOM = 1.08
+INITIAL_ZOOM = 1.00
 LOOK_AT = np.array([0.0, 0.0, 5.15])
 CAMERA_DISTANCE = 25.0
 
@@ -198,7 +198,7 @@ def make_particle_text(rng, text, count):
     # 文字放在底部空白区，保持屏幕正向，不随三维相机旋转。
     scale = 7.2 / bounds.width
     x = (points[:, 0] - (bounds.x0 + bounds.x1) * 0.5) * scale
-    y = -6.20 + (points[:, 1] - bounds.y0) * scale
+    y = -6.45 + (points[:, 1] - bounds.y0) * scale
     return x, y
 
 
@@ -285,8 +285,8 @@ def build_figure(point_count, seed, interactive=False):
                 color,
                 1.30 if is_large else 0.78,
                 0.80,
-                4.0 if is_large else 2.8,
-                0.045,
+                None,
+                0.0,
             )
         )
 
@@ -297,8 +297,8 @@ def build_figure(point_count, seed, interactive=False):
     )
     ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
     ax.set_facecolor(BACKGROUND)
-    ax.set_xlim(-5.5, 5.5)
-    ax.set_ylim(-6.6, 6.6)
+    ax.set_xlim(-6.0, 6.0)
+    ax.set_ylim(-7.2, 7.2)
     ax.set_aspect("equal")
     ax.set_axis_off()
 
@@ -323,22 +323,22 @@ def build_figure(point_count, seed, interactive=False):
         artists.append(core)
         cursor += count
 
-    # 底部粒子文字是屏幕覆盖层，不参与树的三维旋转和缩放。
-    text_x, text_y = make_particle_text(
-        rng, "Merry Christmas xxx", 1800 if interactive else 3000
+    # 所有树冠共用一个光晕层，避免为八个颜色组重复绘制大面积光点。
+    tree_data_start = len(dust) + len(ground) + len(base)
+    global_glow = Line2D(
+        [], [], linestyle="None", marker=".", markersize=2.8,
+        markerfacecolor=[1.0, 0.90, 0.95], markeredgecolor=[1.0, 0.90, 0.95],
+        markeredgewidth=0.0, alpha=0.040, animated=interactive,
     )
-    text_glow, text_core = make_point_layer(
-        ax, [1.0, 0.50, 0.72], 1.15, 0.92,
-        glow_size=2.6, glow_alpha=0.035, animated=interactive,
-    )
-    text_glow.set_data(text_x, text_y)
-    text_core.set_data(text_x, text_y)
-    artists.extend((text_glow, text_core))
+    ax.add_line(global_glow)
+    artists.append(global_glow)
 
     scene = {
         "ax": ax,
         "points": np.concatenate(all_points),
         "layers": layers,
+        "global_glow": global_glow,
+        "tree_glow_slice": slice(tree_data_start, tree_data_start + len(tree_points)),
         "artists": artists,
         "tree_points": tree_points,
     }
@@ -354,6 +354,8 @@ def draw_static_layers(scene, elev, azim, zoom):
         layer["core"].set_data(x[part], y[part])
         if layer["glow"] is not None:
             layer["glow"].set_data(x[part], y[part])
+    glow_part = scene["tree_glow_slice"]
+    scene["global_glow"].set_data(x[glow_part], y[glow_part])
 
 
 class TreeAnimator:
@@ -452,15 +454,32 @@ class TreeAnimator:
             c=flow_colors, alpha=0.82, edgecolors="none", animated=True,
         )
 
-        # 4. 上升脉冲灯环与到顶后出现的心形，共用两个图层以降低绘制开销。
-        self.ring_count = 128
+        # 4. 两条相邻螺旋组成绕树灯带；灯带与爱心共用两个图层保证速度。
+        tracks = 2
+        points_per_track = 200
+        self.belt_count = tracks * points_per_track
         self.heart_count = 320
-        self.ring_angles = (
-            2.0 * np.pi * np.arange(self.ring_count) / self.ring_count
-            + rng.normal(0.0, 0.012, self.ring_count)
+        track_offsets = np.repeat(np.array([-1.0, 1.0]), points_per_track)
+        self.belt_u = np.tile(
+            np.linspace(0.0, 1.0, points_per_track), tracks
         )
-        self.ring_sizes = rng.uniform(0.8, 1.5, self.ring_count)
-        self.ring_radial_jitter = rng.normal(0.0, 0.018, self.ring_count)
+        belt_angle = (
+            2.0 * np.pi * 6.5 * self.belt_u + track_offsets * 0.035
+        )
+        belt_z = 0.65 + 9.75 * self.belt_u
+        belt_radius = (
+            0.18 + 0.37 * (10.40 - belt_z)
+            + track_offsets * 0.055
+            + rng.normal(0.0, 0.010, self.belt_count)
+        )
+        self.belt_points = np.column_stack(
+            (
+                belt_radius * np.cos(belt_angle),
+                belt_radius * np.sin(belt_angle),
+                belt_z,
+            )
+        )
+        self.belt_sizes = rng.uniform(0.9, 1.5, self.belt_count)
 
         heart_t = rng.uniform(0.0, 2.0 * np.pi, self.heart_count)
         heart_x = 16.0 * np.sin(heart_t) ** 3 / 18.0
@@ -470,7 +489,6 @@ class TreeAnimator:
             - 2.0 * np.cos(3.0 * heart_t)
             - np.cos(4.0 * heart_t)
         ) / 18.0
-        # 一部分勾勒边缘，一部分填充内部，形成完整的粒子爱心。
         heart_fill = np.where(
             rng.random(self.heart_count) < 0.58,
             np.sqrt(rng.random(self.heart_count)),
@@ -479,27 +497,66 @@ class TreeAnimator:
         self.heart_xy = np.column_stack((heart_x, heart_y)) * heart_fill[:, None]
         self.heart_sizes = rng.uniform(1.0, 2.4, self.heart_count)
 
-        pulse_count = self.ring_count + self.heart_count
-        ring_colors = np.tile(
-            np.array([1.0, 0.46, 0.68]), (self.ring_count, 1)
+        belt_colors = np.tile(
+            np.array([1.0, 0.50, 0.70]), (self.belt_count, 1)
         )
-        heart_colors = np.tile(
-            np.array([1.0, 0.32, 0.58]), (self.heart_count, 1)
-        ) * rng.uniform(0.78, 1.0, (self.heart_count, 1))
-        pulse_colors = np.concatenate((ring_colors, heart_colors))
+        # 爱心直接采用树冠主体的同一组调色板。
+        heart_choices = rng.choice(
+            4, size=self.heart_count, p=[0.46, 0.34, 0.15, 0.05]
+        )
+        heart_colors = np.clip(
+            PALETTE[heart_choices]
+            * rng.uniform(0.72, 1.0, (self.heart_count, 1)),
+            0.0, 1.0,
+        )
+        pulse_count = self.belt_count + self.heart_count
+        pulse_colors = np.concatenate((belt_colors, heart_colors))
         self.pulse_glow = self.ax.scatter(
             np.zeros(pulse_count), np.zeros(pulse_count), s=np.zeros(pulse_count),
-            c=pulse_colors, alpha=0.075, edgecolors="none", animated=True,
+            c=pulse_colors, alpha=0.070, edgecolors="none", animated=True,
         )
         self.pulse_core = self.ax.scatter(
             np.zeros(pulse_count), np.zeros(pulse_count), s=np.zeros(pulse_count),
-            c=pulse_colors, alpha=0.92, edgecolors="none", animated=True,
+            c=pulse_colors, alpha=0.90, edgecolors="none", animated=True,
         )
-        self.dynamic_artists = (
+
+        # 文字也是粒子层，初始隐藏，灯带充满后与爱心一起出现。
+        text_x, text_y = make_particle_text(
+            rng, "Merry Christmas xxx", 1800
+        )
+        self.text_line = Line2D(
+            text_x, text_y, linestyle="None", marker=".", markersize=1.25,
+            color=[1.0, 0.62, 0.80], markeredgewidth=0.0,
+            alpha=0.0, animated=True,
+        )
+        self.ax.add_line(self.text_line)
+        # 下面的原始集合只用于在内存中计算各组粒子数据，不直接绘制。
+        for layer in (
             self.float_glow, self.float_core,
             self.flow_glow, self.flow_core,
             self.pulse_glow, self.pulse_core,
             self.shimmer,
+        ):
+            layer.set_visible(False)
+        core_colors = np.concatenate(
+            (
+                float_colors, flow_colors, pulse_colors,
+                np.tile(np.array([1.0, 0.94, 1.0]), (shimmer_count, 1)),
+            )
+        )
+        total_dynamic = len(core_colors)
+        self.combined_glow = self.ax.scatter(
+            np.zeros(total_dynamic), np.zeros(total_dynamic),
+            s=np.zeros(total_dynamic), c=core_colors, alpha=0.065,
+            edgecolors="none", animated=True,
+        )
+        self.combined_core = self.ax.scatter(
+            np.zeros(total_dynamic), np.zeros(total_dynamic),
+            s=np.zeros(total_dynamic), c=core_colors, alpha=0.88,
+            edgecolors="none", animated=True,
+        )
+        self.dynamic_artists = (
+            self.combined_glow, self.combined_core, self.text_line
         )
 
     def _connect_events(self):
@@ -659,78 +716,72 @@ class TreeAnimator:
         self.flow_core.set_sizes(flow_core_sizes)
         self.flow_glow.set_sizes((3.0 + flow_core_sizes * 5.5) * end_fade)
 
-        # 10 秒仪式循环：6 秒灯环上升，0.8 秒点亮爱心，停留后淡出。
-        phase = elapsed % 10.0
-        if phase < 6.0:
-            ring_progress = phase / 6.0
-            ring_strength = min(1.0, phase / 0.35)
-            heart_strength = 0.0
-        elif phase < 6.8:
-            transition = (phase - 6.0) / 0.8
-            smooth = transition * transition * (3.0 - 2.0 * transition)
-            ring_progress = 1.0
-            ring_strength = 1.0 - smooth
-            heart_strength = smooth
-        elif phase < 9.0:
-            ring_progress = 1.0
-            ring_strength = 0.0
-            heart_strength = 1.0
+        # 12 秒循环：7 秒从底到顶充亮灯带，充满后才出现爱心和文字。
+        phase = elapsed % 12.0
+        if phase < 7.0:
+            charge = phase / 7.0
+            reveal = 0.0
+            belt_master = min(1.0, phase / 0.40)
+        elif phase < 7.8:
+            transition = (phase - 7.0) / 0.8
+            reveal = transition * transition * (3.0 - 2.0 * transition)
+            charge = 1.0
+            belt_master = 1.0
+        elif phase < 11.0:
+            charge = 1.0
+            reveal = 1.0
+            belt_master = 1.0
         else:
-            fade = (phase - 9.0) * (3.0 - 2.0 * (phase - 9.0))
-            ring_progress = 1.0
-            ring_strength = 0.0
-            heart_strength = 1.0 - fade
+            fade = phase - 11.0
+            reveal = 1.0 - fade * fade * (3.0 - 2.0 * fade)
+            charge = 1.0
+            belt_master = reveal
 
-        # 灯环贴合树冠半径，从树底向上脉冲式移动。
-        ring_z = 0.65 + 9.75 * ring_progress
-        ring_angle = self.ring_angles + elapsed * 0.30
-        ring_radius = (
-            0.18 + 0.37 * (10.40 - ring_z) + self.ring_radial_jitter
+        # 已充亮区域保留在灯带上，充亮前沿有更亮的光头。
+        lit = np.clip((charge - self.belt_u) * 45.0, 0.0, 1.0)
+        head = np.exp(-((self.belt_u - charge) / 0.018) ** 2)
+        head *= 0.0 if charge >= 1.0 else 1.0
+        belt_wave = 0.5 + 0.5 * np.sin(
+            self.belt_u * 70.0 - elapsed * 6.0
         )
-        ring_points = np.column_stack(
-            (
-                ring_radius * np.cos(ring_angle),
-                ring_radius * np.sin(ring_angle),
-                ring_z + 0.022 * np.sin(6.0 * ring_angle + elapsed * 4.0),
-            )
+        belt_core_sizes = self.belt_sizes * (
+            0.12 + 1.55 * lit + 0.65 * lit * belt_wave + 1.2 * head
+        ) * belt_master
+        belt_x, belt_y = project_points(
+            self.belt_points,
+            self.current_elev, self.current_azim, self.current_zoom,
         )
-        ring_x, ring_y = project_points(
-            ring_points, self.current_elev, self.current_azim, self.current_zoom
-        )
-        ring_offsets = np.column_stack((ring_x, ring_y))
-        ring_pulse = 0.5 + 0.5 * np.sin(elapsed * 8.0)
-        ring_core_sizes = (
-            self.ring_sizes * (1.2 + 1.8 * ring_pulse) * ring_strength
-        )
+        belt_offsets = np.column_stack((belt_x, belt_y))
 
-        # 爱心始终面向屏幕，底部与树顶相接，并带轻微心跳缩放。
+        # 爱心始终面向屏幕，颜色与树冠主体一致，底部与树顶相接。
         tip_x, tip_y = project_points(
             np.array([[0.0, 0.0, 10.55]]),
             self.current_elev, self.current_azim, self.current_zoom,
         )
         heartbeat = 1.0 + 0.065 * np.sin(
-            max(0.0, phase - 6.8) * 2.0 * np.pi * 1.25
-        ) * heart_strength
+            max(0.0, phase - 7.0) * 2.0 * np.pi * 1.25
+        ) * reveal
         heart_scale = (
-            0.56 * self.current_zoom * max(heart_strength, 0.0001) * heartbeat
+            0.56 * self.current_zoom * max(reveal, 0.0001) * heartbeat
         )
         heart_center = np.array(
             [tip_x[0], tip_y[0] + 0.50 * self.current_zoom]
         )
         heart_offsets = heart_center + self.heart_xy * heart_scale
         heart_core_sizes = (
-            self.heart_sizes * 2.6 * heart_strength ** 0.65 * heartbeat
+            self.heart_sizes * 2.3 * reveal ** 0.65 * heartbeat
         )
 
         self.pulse_core.set_offsets(
-            np.concatenate((ring_offsets, heart_offsets))
+            np.concatenate((belt_offsets, heart_offsets))
         )
         self.pulse_glow.set_offsets(
-            np.concatenate((ring_offsets, heart_offsets))
+            np.concatenate((belt_offsets, heart_offsets))
         )
-        pulse_sizes = np.concatenate((ring_core_sizes, heart_core_sizes))
+        pulse_sizes = np.concatenate((belt_core_sizes, heart_core_sizes))
         self.pulse_core.set_sizes(pulse_sizes)
-        self.pulse_glow.set_sizes(pulse_sizes * 5.5)
+        self.pulse_glow.set_sizes(pulse_sizes * 3.4)
+        self.text_line.set_alpha(0.88 * reveal)
 
         shimmer_x, shimmer_y = project_points(
             self.shimmer_points,
@@ -745,6 +796,15 @@ class TreeAnimator:
         self.shimmer.set_sizes(
             self.shimmer_sizes * (0.15 + 3.2 * shimmer_pulse ** 7)
         )
+
+        # 汇总为两个真正参与绘制的散点层，显著减少每帧绘图调用。
+        sources = (self.float_core, self.flow_core, self.pulse_core, self.shimmer)
+        combined_offsets = np.concatenate([item.get_offsets() for item in sources])
+        combined_sizes = np.concatenate([item.get_sizes() for item in sources])
+        self.combined_core.set_offsets(combined_offsets)
+        self.combined_core.set_sizes(combined_sizes)
+        self.combined_glow.set_offsets(combined_offsets)
+        self.combined_glow.set_sizes(combined_sizes * 4.0)
 
     def update(self, _frame):
         now = time.perf_counter()
@@ -762,7 +822,7 @@ def parse_args():
     )
     parser.add_argument(
         "--points", type=int, default=42000,
-        help="导出图片的树冠粒子数，默认 42000；交互模式自动限制为 12000",
+        help="导出图片的树冠粒子数，默认 42000；交互模式自动限制为 10000",
     )
     parser.add_argument("--seed", type=int, default=2026, help="随机种子，默认 2026")
     parser.add_argument(
@@ -809,7 +869,7 @@ def main():
         return
 
     # 交互模式限制主体粒子数，把性能预算留给相机和动态辉点。
-    interactive_points = min(args.points, 12000)
+    interactive_points = min(args.points, 10000)
     fig, scene = build_figure(interactive_points, args.seed, interactive=True)
     animator = TreeAnimator(
         fig, scene, args.seed, speed=args.speed, auto_rotate=not args.no_rotate
